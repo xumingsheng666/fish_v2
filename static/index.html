@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>摄像头监控</title>
+</head>
+<body>
+    <h1>实时摄像头监控</h1>
+    <video id="video" autoplay playsinline style="border: 1px solid black; width: 640px; height: 480px;"></video>
+    <canvas id="canvas" style="display: none;"></canvas>
+
+    <!-- 显示异常图 -->
+    <h2>异常检测结果</h2>
+    <img id="anomaly-image" src="" alt="Anomaly Detection Result" style="border: 1px solid black; width: 640px; height: 480px;" />
+
+    <!-- 显示异常值 -->
+    <h2>异常值：<span id="anomaly-score">--</span></h2>
+
+    <h2>大模型解释：</h2>
+    <p id="large-model-response" style="border: 1px solid black; width: 640px; padding: 10px;">等待模型响应...</p>
+
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const context = canvas.getContext('2d');
+        const anomalyImage = document.getElementById('anomaly-image');
+        const anomalyScore = document.getElementById('anomaly-score');
+
+        // 设置画布大小与视频一致
+        canvas.width = 640;
+        canvas.height = 480;
+
+        // 请求摄像头权限并开始播放视频流
+        async function startCamera() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+                video.srcObject = stream;
+                await video.play();
+                console.log("摄像头已启动");
+                startCaptureLoop();
+            } catch (error) {
+                console.error("无法访问摄像头", error);
+            }
+        }
+
+        // 每隔 30 秒截取一帧并发送到后端
+        function startCaptureLoop() {
+            setInterval(async () => {
+                // 将当前视频帧绘制到画布上
+                context.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+                // 获取画布上的图像数据（Base64 格式）
+                const imageData = canvas.toDataURL('image/jpeg');
+
+                // 发送图像数据到后端并获取异常图和异常值
+                const result = await uploadImage(imageData);
+                if (result && result.result_image && result.anomaly_score !== undefined) {
+                    // 更新异常图
+                    anomalyImage.src = result.result_image;
+                    // 更新异常值
+                    anomalyScore.textContent = result.anomaly_score.toFixed(4);  // 保留 4 位小数
+                } else {
+                    console.error("未能获取异常图或异常值");
+                }
+            }, 30000); // 每 30 秒执行一次
+        }
+
+        // 上传图像到后端并更新页面
+        async function uploadImage(imageData) {
+            try {
+                const response = await fetch('/upload/', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ image: imageData })
+                });
+        
+                if (response.ok) {
+                    const result = await response.json();
+                    console.log("图像上传成功:", result);
+        
+                    // 更新异常图
+                    anomalyImage.src = result.result_image;
+        
+                    // 更新异常值
+                    anomalyScore.textContent = result.anomaly_score ? result.anomaly_score.toFixed(4) : '--';
+        
+                    // 更新大模型回答
+                    if (result.large_model_response) {
+                        document.getElementById('large-model-response').textContent = result.large_model_response;
+                        
+                        // 如果存在异常描述，则尝试调用工具
+                        await fetch('/trigger-tool/', {
+                            method: 'POST',
+                            headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({ description: result.large_model_response })
+                        })
+                        .then(res => res.json())
+                        .then(data => {
+                            console.log("🛠️ 工具调用结果:", data.tool_response);
+                            // 可以在这里更新页面显示工具调用的结果
+                        })
+                        .catch(err => console.error("⚠️ 调用工具失败", err));
+                    } else {
+                        document.getElementById('large-model-response').textContent = "无异常或未触发分析";
+                    }
+        
+                    return result;
+                } else {
+                    console.error("图像上传失败");
+                    return null;
+                }
+            } catch (error) {
+                console.error("上传过程中发生错误", error);
+                return null;
+            }
+        }
+
+        // 启动摄像头
+        startCamera();
+
+        await fetch('/trigger-tool/', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ description: "设备表面有明显污渍，请处理" })
+        })
+        .then(res => res.json())
+        .then(data => {
+            console.log("🛠️ 工具调用结果:", data.tool_response);
+        })
+        .catch(err => console.error("⚠️ 调用工具失败", err));
+    </script>
+</body>
+</html>
